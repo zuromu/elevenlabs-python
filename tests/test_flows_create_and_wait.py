@@ -1,7 +1,9 @@
 """Tests for the flows `create_and_wait` helpers in flows_custom.py."""
 
 import inspect
+import os
 import re
+import time
 import typing
 from unittest.mock import patch
 
@@ -82,6 +84,28 @@ def test_retry_after_accepts_seconds_and_http_dates() -> None:
             assert _poll_delay({"retry-after": "Sun, 09 Sep 2001 01:46:48 GMT"}, 3.0) == pytest.approx(8.0)
             assert _poll_delay({"retry-after": "Sun, 09 Sep 2001 01:46:30 GMT"}, 3.0) == 3.0
     assert _parse_retry_after({"retry-after": "-5"}) is None
+
+
+def test_retry_after_asctime_date_is_parsed_as_utc() -> None:
+    # The asctime HTTP-date format ("Sun Sep  9 01:46:50 2001") carries no zone, and
+    # RFC 9110 defines every HTTP date as UTC. parsedate_to_datetime returns a naive
+    # datetime for it, so the wait must not depend on the host timezone.
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is only available on Unix")
+    original_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "XXX-5"  # fixed UTC+5 offset, no zoneinfo data needed
+    time.tzset()
+    try:
+        with patch("elevenlabs.flows_custom.time.time", return_value=1_000_000_000.0):
+            assert _parse_retry_after({"Retry-After": "Sun Sep  9 01:46:50 2001"}) == pytest.approx(10.0)
+            # The same instant in the IMF-fixdate form parses to the same delay.
+            assert _parse_retry_after({"Retry-After": "Sun, 09 Sep 2001 01:46:50 GMT"}) == pytest.approx(10.0)
+    finally:
+        if original_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = original_tz
+        time.tzset()
 
 
 def test_image_create_and_wait_polls_until_completed() -> None:
